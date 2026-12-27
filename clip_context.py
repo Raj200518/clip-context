@@ -97,19 +97,78 @@ def locate(source, clip, *, search_speed=False):
     }
 
 
+def montage(source, clip, *, window_seconds=4, search_speed=False):
+    """Map fixed-duration clip windows back to independently matched source intervals."""
+    width = window_seconds * FPS
+    windows = []
+    transitions = []
+    matched_samples = 0
+    for start in range(0, len(clip), width):
+        end = min(start + width, len(clip))
+        chunk = clip[start:end]
+        shortest = round(len(chunk) * (min(SPEEDS) if search_speed else 1))
+        if len(chunk) < 3 * FPS:
+            result = {"status": "inconclusive", "reason": "window_too_short"}
+        elif shortest > len(source):
+            result = {"status": "inconclusive", "reason": "window_longer_than_source"}
+        else:
+            result = locate(source, chunk, search_speed=search_speed)
+        result = {**result, "clip_start_seconds": start / FPS, "clip_end_seconds": end / FPS}
+        if result["status"] == "candidate_match":
+            matched_samples += len(chunk)
+            if windows and windows[-1]["status"] == "candidate_match":
+                previous = windows[-1]
+                delta = result["start_seconds"] - previous["end_seconds"]
+                if result["start_seconds"] < previous["start_seconds"] - 1 / FPS:
+                    kind = "backward_jump"
+                elif delta < -1 / FPS:
+                    kind = "source_overlap"
+                elif delta > 1 / FPS:
+                    kind = "forward_gap"
+                else:
+                    kind = "contiguous"
+                transitions.append({
+                    "kind": kind,
+                    "clip_boundary_seconds": start / FPS,
+                    "source_delta_seconds": round(delta, 3),
+                    "previous_source_end_seconds": previous["end_seconds"],
+                    "next_source_start_seconds": result["start_seconds"],
+                })
+        windows.append(result)
+
+    status = "inconclusive"
+    if matched_samples:
+        status = "candidate_match" if matched_samples == len(clip) else "partial_match"
+    return {
+        "mode": "montage",
+        "status": status,
+        "window_seconds": window_seconds,
+        "matched_clip_fraction": round(matched_samples / len(clip), 4),
+        "windows": windows,
+        "transitions": transitions,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("clip", type=Path)
     parser.add_argument("--search-speed", action="store_true", help="also search 0.50× to 2.00× playback")
+    parser.add_argument("--montage", action="store_true", help="audit separate windows of an edited clip")
+    parser.add_argument("--window-seconds", type=int, choices=range(3, 13), default=4,
+                        metavar="3–12", help="montage window length (default: 4)")
     args = parser.parse_args()
     try:
-        result = locate(frames(args.source), frames(args.clip), search_speed=args.search_speed)
+        source, clip = frames(args.source), frames(args.clip)
+        if args.montage:
+            result = montage(source, clip, window_seconds=args.window_seconds, search_speed=args.search_speed)
+        else:
+            result = locate(source, clip, search_speed=args.search_speed)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
-    return 0 if result["status"] == "candidate_match" else 1
+    return 0 if result["status"] in {"candidate_match", "partial_match"} else 1
 
 
 if __name__ == "__main__":

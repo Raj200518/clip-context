@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 
-from clip_context import FPS, locate
+from clip_context import FPS, locate, montage
 
 
 def synthetic_frames(seed):
@@ -75,6 +75,32 @@ class AmbiguityTests(unittest.TestCase):
         clip = synthetic_frames(42)[:16, ::2, ::2]
         result = locate(np.concatenate([clip, clip]), clip, search_speed=True)
         self.assertEqual(result["reason"], "multiple_similar_segments")
+
+
+class MontageTests(unittest.TestCase):
+    def setUp(self):
+        self.source = np.random.default_rng(12).integers(0, 256, (120, 48, 48), dtype=np.uint8)
+
+    def test_reordered_and_missing_source_intervals(self):
+        clip = np.concatenate([self.source[48:64], self.source[16:32], self.source[96:112]])
+        result = montage(self.source, clip)
+        self.assertEqual(result["status"], "candidate_match")
+        self.assertEqual([row["start_seconds"] for row in result["windows"]], [12, 4, 24])
+        self.assertEqual([row["kind"] for row in result["transitions"]], ["backward_jump", "forward_gap"])
+        self.assertEqual([row["source_delta_seconds"] for row in result["transitions"]], [-12, 16])
+
+    def test_unknown_windows_do_not_create_transitions(self):
+        unknown = np.zeros_like(self.source[:16])
+        clip = np.concatenate([self.source[48:64], unknown, self.source[16:32], self.source[:2]])
+        result = montage(self.source, clip)
+        self.assertEqual(result["status"], "partial_match")
+        self.assertEqual(result["matched_clip_fraction"], 0.64)
+        self.assertEqual(result["transitions"], [])
+        self.assertEqual(result["windows"][-1]["reason"], "window_too_short")
+
+    def test_contiguous_source_remains_contiguous(self):
+        result = montage(self.source, self.source[32:64])
+        self.assertEqual(result["transitions"][0]["kind"], "contiguous")
 
 
 if __name__ == "__main__":
