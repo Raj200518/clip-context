@@ -32,4 +32,10 @@ Similarity is heuristic, not a calibrated confidence score. A match supports a v
 
 Run `python -m unittest -v` for a synthetic end-to-end check. No media is downloaded by the tests.
 
+## Contributing
+
+Run `python -m unittest -v`. For matching changes, include the expected source ID, timestamp tolerance, and whether the correct result is a match or an inconclusive report. Use synthetic or authorized footage and keep large video files out of pull requests.
+
+**First contribution:** Add a synthetic fixture for two adjacent matched windows that overlap in the source. Assert that the transition is `source_overlap` and that the signed gap is negative.
+
 Core maintainer: **Rajwardhan Narayan Kamble**. [MIT license](LICENSE).
