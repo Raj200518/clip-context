@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+from clip_context import FPS, locate
+
+
+def synthetic_frames(seed):
+    tiles = np.random.default_rng(seed).integers(0, 256, (12, 12, 12), dtype=np.uint8)
+    return tiles.repeat(8, axis=1).repeat(8, axis=2).repeat(FPS, axis=0)
+
+
+def ffmpeg(*arguments, input_bytes=None):
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", *map(str, arguments)],
+        input=input_bytes, check=True, capture_output=True, timeout=30,
+    )
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for integration checks")
+class ClipTests(unittest.TestCase):
+    def test_edited_clip_and_unrelated_video(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mkv"
+            clip = Path(directory) / "clip.mp4"
+            unrelated = Path(directory) / "unrelated.mkv"
+            for path, seed in ((source, 42), (unrelated, 77)):
+                ffmpeg("-f", "rawvideo", "-pixel_format", "gray", "-video_size", "96x96",
+                       "-framerate", FPS, "-i", "pipe:0", "-c:v", "ffv1", path,
+                       input_bytes=synthetic_frames(seed).tobytes())
+            ffmpeg("-ss", 4, "-i", source, "-t", 5, "-vf",
+                   "crop=72:72,scale=96:96,drawbox=y=72:w=96:h=20:color=white:t=fill",
+                   "-c:v", "mpeg4", "-q:v", 9, clip)
+            for video, code in ((clip, 0), (unrelated, 1)):
+                run = subprocess.run(
+                    [sys.executable, "-B", str(Path(__file__).with_name("clip_context.py")),
+                     str(source), str(video)], capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+                result = json.loads(run.stdout)
+                if code == 0:
+                    self.assertAlmostEqual(result["start_seconds"], 4.0, delta=0.25)
+                    self.assertAlmostEqual(result["end_seconds"], 9.0, delta=0.25)
+                else:
+                    self.assertEqual(result["status"], "inconclusive")
+
+
+class AmbiguityTests(unittest.TestCase):
+    def test_repeat_and_static_footage_are_inconclusive(self):
+        clip = synthetic_frames(42)[:16, ::2, ::2]
+        repeated = np.concatenate([clip, clip])
+        self.assertEqual(locate(repeated, clip)["reason"], "multiple_similar_segments")
+        blank = np.zeros((16, 48, 48), dtype=np.uint8)
+        self.assertEqual(locate(blank, blank)["reason"], "insufficient_visual_change")
+
+
+if __name__ == "__main__":
+    unittest.main()
