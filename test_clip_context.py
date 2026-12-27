@@ -60,6 +60,22 @@ class AmbiguityTests(unittest.TestCase):
         blank = np.zeros((16, 48, 48), dtype=np.uint8)
         self.assertEqual(locate(blank, blank)["reason"], "insufficient_visual_change")
 
+    def test_speed_search_recovers_faster_and_slower_clips(self):
+        source = np.random.default_rng(11).integers(0, 256, (100, 48, 48), dtype=np.uint8)
+        for expected_speed in (0.75, 1.25, 1.70):
+            with self.subTest(speed=expected_speed):
+                indices = 28 + np.rint(np.arange(20) * expected_speed).astype(int)
+                result = locate(source, source[indices], search_speed=True)
+                self.assertEqual(result["status"], "candidate_match")
+                self.assertEqual(result["start_seconds"], 7)
+                self.assertAlmostEqual(result["estimated_playback_speed"], expected_speed, delta=0.05)
+                self.assertAlmostEqual(result["end_seconds"], 7 + 5 * expected_speed, delta=0.25)
+
+    def test_speed_search_rejects_repeated_segments(self):
+        clip = synthetic_frames(42)[:16, ::2, ::2]
+        result = locate(np.concatenate([clip, clip]), clip, search_speed=True)
+        self.assertEqual(result["reason"], "multiple_similar_segments")
+
 
 if __name__ == "__main__":
     unittest.main()

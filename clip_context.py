@@ -14,6 +14,7 @@ FPS = 4
 SIDE = 48
 MAX_SECONDS = 600
 CROPS = (48, 42, 36, 30, 24)
+SPEEDS = (1.0, *[step / 20 for step in range(10, 41) if step != 20])
 
 
 def frames(path):
@@ -46,27 +47,40 @@ def signatures(video, width):
     return values / np.maximum(norms, 1)
 
 
-def locate(source, clip):
+def locate(source, clip, *, search_speed=False):
     query = signatures(clip, SIDE)
-    offsets = len(source) - len(clip) + 1
-    if offsets < 1:
-        raise ValueError("The clip is longer than the candidate source")
+    speeds = SPEEDS if search_speed else (1.0,)
+    spans = {speed: max(1, round(len(clip) * speed)) for speed in speeds}
+    scores_by_speed = {
+        speed: np.full(len(source) - span + 1, -1.0)
+        for speed, span in spans.items() if span <= len(source)
+    }
+    if not scores_by_speed:
+        raise ValueError("The clip does not fit in the source at the speeds being searched")
     if np.mean(np.linalg.norm(np.diff(query, axis=0), axis=1)) < 0.06:
         return {"status": "inconclusive", "reason": "insufficient_visual_change"}
     # Evenly sample up to 64 query frames, including both ends of the clip.
     indices = np.unique(np.linspace(0, len(clip) - 1, min(len(clip), 64)).astype(int))
-    scores = np.full(offsets, -1.0)
     for width in CROPS:
         candidate = signatures(source, width)
         similarities = query[indices] @ candidate.T
-        aligned = similarities[np.arange(len(indices))[:, None], indices[:, None] + np.arange(offsets)]
-        # Discount alignments where only a small subset of frames match.
-        scores = np.maximum(scores, 0.75 * aligned.mean(axis=0) + 0.25 * np.quantile(aligned, 0.2, axis=0))
+        for speed, scores in scores_by_speed.items():
+            steps = np.minimum(np.rint(indices * speed).astype(int), spans[speed] - 1)
+            aligned = similarities[np.arange(len(indices))[:, None], steps[:, None] + np.arange(len(scores))]
+            # Discount alignments where only a small subset of frames match.
+            alignment = 0.75 * aligned.mean(axis=0) + 0.25 * np.quantile(aligned, 0.2, axis=0)
+            np.maximum(scores, alignment, out=scores)
 
+    speed = max(scores_by_speed, key=lambda rate: scores_by_speed[rate].max())
+    scores = scores_by_speed[speed]
     best = int(scores.argmax())
     score = float(scores[best])
-    alternatives = scores[np.abs(np.arange(offsets) - best) >= FPS]
-    gap = score - float(alternatives.max()) if alternatives.size else None
+    alternatives = [
+        float(elsewhere.max())
+        for scores in scores_by_speed.values()
+        if (elsewhere := scores[np.abs(np.arange(len(scores)) - best) >= FPS]).size
+    ]
+    gap = score - max(alternatives) if alternatives else None
     report = {"similarity": round(score, 4), "alternative_gap": round(gap, 4) if gap is not None else None}
     if score < 0.68:
         return {**report, "status": "inconclusive", "reason": "weak_similarity"}
@@ -75,9 +89,10 @@ def locate(source, clip):
     return {
         **report, "status": "candidate_match",
         "start_seconds": best / FPS,
-        "end_seconds": (best + len(clip)) / FPS,
+        "end_seconds": (best + spans[speed]) / FPS,
+        "estimated_playback_speed": speed,
         "context_start_seconds": max(0, best / FPS - 5),
-        "context_end_seconds": min(len(source) / FPS, (best + len(clip)) / FPS + 5),
+        "context_end_seconds": min(len(source) / FPS, (best + spans[speed]) / FPS + 5),
         "sampling_interval_seconds": 1 / FPS,
     }
 
@@ -86,9 +101,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("clip", type=Path)
+    parser.add_argument("--search-speed", action="store_true", help="also search 0.50× to 2.00× playback")
     args = parser.parse_args()
     try:
-        result = locate(frames(args.source), frames(args.clip))
+        result = locate(frames(args.source), frames(args.clip), search_speed=args.search_speed)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 2
