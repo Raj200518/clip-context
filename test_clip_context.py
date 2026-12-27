@@ -102,6 +102,25 @@ class MontageTests(unittest.TestCase):
         result = montage(self.source, self.source[32:64])
         self.assertEqual(result["transitions"][0]["kind"], "contiguous")
 
+    def test_cross_source_montage_marks_switch_without_time_delta(self):
+        other = np.random.default_rng(33).integers(0, 256, (120, 48, 48), dtype=np.uint8)
+        clip = np.concatenate((self.source[48:64], other[16:32], self.source[0:16]))
+        result = montage(self.source, clip, references=[other])
+        self.assertEqual(result["status"], "candidate_match")
+        self.assertEqual([row["source_id"] for row in result["windows"]], [1, 2, 1])
+        self.assertEqual([row["start_seconds"] for row in result["windows"]], [12, 4, 0])
+        for transition in result["transitions"]:
+            self.assertEqual(transition["kind"], "source_switch")
+            self.assertIsNone(transition["source_delta_seconds"])
+
+    def test_identical_candidate_sources_are_inconclusive(self):
+        result = montage(self.source, self.source[:16], references=[self.source.copy()])
+        self.assertEqual(result["status"], "inconclusive")
+        window = result["windows"][0]
+        self.assertEqual(window["reason"], "multiple_similar_sources")
+        self.assertEqual([row["source_id"] for row in window["source_candidates"]], [1, 2])
+        self.assertNotIn("source_id", window)
+
 
 if __name__ == "__main__":
     unittest.main()

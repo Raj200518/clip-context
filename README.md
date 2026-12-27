@@ -7,6 +7,7 @@ python -m pip install -r requirements.txt
 python clip_context.py original.mp4 repost.mp4
 python clip_context.py original.mp4 repost.mp4 --search-speed
 python clip_context.py original.mp4 montage.mp4 --montage --window-seconds 4
+python clip_context.py original-a.mp4 montage.mp4 --montage --reference original-b.mp4
 ```
 
 Requires Python 3.10+ and FFmpeg on the PATH. Each file must contain at least three seconds of video and be at most ten minutes long. The tool makes no network requests and processes video frames without audio.
@@ -20,6 +21,8 @@ Use `--search-speed` when a repost appears sped up or slowed down. This searches
 `--montage` maps each non-overlapping clip window independently. For example, windows at clip times 0–4, 4–8 and 8–12 seconds might map to source start times 12, 4 and 24 seconds. The transition report would show a backward jump, followed by a forward gap. A contiguous sequence is reported as contiguous. The report also gives the matched fraction and keeps inconclusive windows in the timeline.
 
 Transitions are compared only across adjacent matched windows. A cut inside a window may cause the window to be inconclusive, and reporting a transition at a window boundary does not localize an edit to that exact frame. Try a different window length to inspect a missed boundary. Combining `--montage` with `--search-speed` allows a different constant rate per window. Montage mode exits 0 if at least one window matches.
+
+Repeat `--reference` to search up to eight candidate source files in total. Each matched window carries a source ID and timestamps local to that file. A `source_switch` marks a transition between files without subtracting timestamps across unrelated timelines. If the two best source scores are within 0.05 above the match threshold, the window stays inconclusive and lists both candidates. Source IDs identify the supplied files, without attributing authorship or priority to either.
 
 ## Method and scope
 

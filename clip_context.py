@@ -13,6 +13,7 @@ import numpy as np
 FPS = 4
 SIDE = 48
 MAX_SECONDS = 600
+MAX_REFERENCES = 8
 CROPS = (48, 42, 36, 30, 24)
 SPEEDS = (1.0, *[step / 20 for step in range(10, 41) if step != 20])
 
@@ -97,29 +98,54 @@ def locate(source, clip, *, search_speed=False):
     }
 
 
-def montage(source, clip, *, window_seconds=4, search_speed=False):
+def match_window(sources, chunk, search_speed):
+    shortest = round(len(chunk) * (min(SPEEDS) if search_speed else 1))
+    candidates = []
+    for source_id, source in enumerate(sources, 1):
+        if shortest <= len(source):
+            match = locate(source, chunk, search_speed=search_speed)
+            candidates.append({"source_id": source_id, **match})
+    if not candidates:
+        return {"status": "inconclusive", "reason": "window_longer_than_source"}
+    candidates.sort(key=lambda match: match.get("similarity", -1), reverse=True)
+    best = candidates[0]
+    if best.get("similarity", 0) >= 0.68 and len(candidates) > 1:
+        rival = candidates[1]
+        gap = best["similarity"] - rival.get("similarity", -1)
+        if gap < 0.05:
+            return {
+                "status": "inconclusive",
+                "reason": "multiple_similar_sources",
+                "source_candidates": candidates[:2],
+            }
+        return {**best, "cross_source_gap": round(gap, 4)}
+    return best
+
+
+def montage(source, clip, *, window_seconds=4, search_speed=False, references=()):
     """Map fixed-duration clip windows back to independently matched source intervals."""
     width = window_seconds * FPS
     windows = []
     transitions = []
     matched_samples = 0
+    sources = (source, *references)
     for start in range(0, len(clip), width):
         end = min(start + width, len(clip))
         chunk = clip[start:end]
-        shortest = round(len(chunk) * (min(SPEEDS) if search_speed else 1))
         if len(chunk) < 3 * FPS:
             result = {"status": "inconclusive", "reason": "window_too_short"}
-        elif shortest > len(source):
-            result = {"status": "inconclusive", "reason": "window_longer_than_source"}
         else:
-            result = locate(source, chunk, search_speed=search_speed)
+            result = match_window(sources, chunk, search_speed)
         result = {**result, "clip_start_seconds": start / FPS, "clip_end_seconds": end / FPS}
         if result["status"] == "candidate_match":
             matched_samples += len(chunk)
             if windows and windows[-1]["status"] == "candidate_match":
                 previous = windows[-1]
-                delta = result["start_seconds"] - previous["end_seconds"]
-                if result["start_seconds"] < previous["start_seconds"] - 1 / FPS:
+                same_source = previous["source_id"] == result["source_id"]
+                delta = result["start_seconds"] - previous["end_seconds"] if same_source else None
+                if not same_source:
+                    kind = "source_switch"
+                elif result["start_seconds"] < previous["start_seconds"] - 1 / FPS:
                     kind = "backward_jump"
                 elif delta < -1 / FPS:
                     kind = "source_overlap"
@@ -130,7 +156,9 @@ def montage(source, clip, *, window_seconds=4, search_speed=False):
                 transitions.append({
                     "kind": kind,
                     "clip_boundary_seconds": start / FPS,
-                    "source_delta_seconds": round(delta, 3),
+                    "source_delta_seconds": round(delta, 3) if delta is not None else None,
+                    "previous_source_id": previous["source_id"],
+                    "next_source_id": result["source_id"],
                     "previous_source_end_seconds": previous["end_seconds"],
                     "next_source_start_seconds": result["start_seconds"],
                 })
@@ -155,13 +183,25 @@ def main():
     parser.add_argument("clip", type=Path)
     parser.add_argument("--search-speed", action="store_true", help="also search 0.50× to 2.00× playback")
     parser.add_argument("--montage", action="store_true", help="audit separate windows of an edited clip")
+    parser.add_argument("--reference", type=Path, action="append", default=[],
+                        help="add a candidate source in montage mode (repeatable)")
     parser.add_argument("--window-seconds", type=int, choices=range(3, 13), default=4,
                         metavar="3–12", help="montage window length (default: 4)")
     args = parser.parse_args()
+    if args.reference and not args.montage:
+        parser.error("--reference requires --montage")
+    if len(args.reference) >= MAX_REFERENCES:
+        parser.error(f"at most {MAX_REFERENCES} total source files are supported")
     try:
         source, clip = frames(args.source), frames(args.clip)
         if args.montage:
-            result = montage(source, clip, window_seconds=args.window_seconds, search_speed=args.search_speed)
+            extra = [frames(path) for path in args.reference]
+            result = montage(source, clip, window_seconds=args.window_seconds,
+                             search_speed=args.search_speed, references=extra)
+            result["sources"] = [
+                {"id": index, "filename": path.name}
+                for index, path in enumerate((args.source, *args.reference), 1)
+            ]
         else:
             result = locate(source, clip, search_speed=args.search_speed)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
